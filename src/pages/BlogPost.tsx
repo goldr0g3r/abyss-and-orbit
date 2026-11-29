@@ -1,19 +1,34 @@
 import React, { useEffect } from 'react';
 import { ArrowLeft, ArrowRight, Eye } from 'lucide-react';
-import { LAB_POSTS } from '../data/portfolio';
 import { Link, useDocumentTitle } from '../lib/router';
 import { useStats } from '../lib/stats';
+import { usePost, usePostList } from '../lib/posts';
+import { Markdown } from '../components/Markdown';
 
 export const BlogPost: React.FC<{ id: string }> = ({ id }) => {
-  const idx = LAB_POSTS.findIndex((p) => p.id === id);
-  const post = idx >= 0 ? LAB_POSTS[idx] : null;
+  const state = usePost(id);
+  const list = usePostList();
+  const post = state.status === 'ready' ? state.post : null;
   const { stats, recordView } = useStats();
 
-  useDocumentTitle(post ? `${post.title} · Anandhu Prakash` : 'Post not found · Anandhu Prakash');
+  useDocumentTitle(
+    post ? `${post.title} · Anandhu Prakash` : state.status === 'missing' ? 'Post not found · Anandhu Prakash' : 'Blog · Anandhu Prakash'
+  );
 
   useEffect(() => {
     if (post) recordView(post.id);
   }, [post, recordView]);
+
+  if (state.status === 'loading') {
+    return (
+      <main className="max-w-3xl mx-auto px-4 sm:px-8 pt-36 pb-32 space-y-6 animate-pulse" aria-busy="true">
+        <div className="h-4 w-40 rounded bg-white/[0.05]" />
+        <div className="h-10 w-full rounded bg-white/[0.05]" />
+        <div className="h-10 w-2/3 rounded bg-white/[0.05]" />
+        <div className="h-40 w-full rounded-2xl bg-white/[0.03]" />
+      </main>
+    );
+  }
 
   if (!post) {
     return (
@@ -30,8 +45,10 @@ export const BlogPost: React.FC<{ id: string }> = ({ id }) => {
     );
   }
 
-  const prev = LAB_POSTS[idx - 1];
-  const next = LAB_POSTS[idx + 1];
+  // Lists are newest-first: "previous" is the older post, "next" the newer one.
+  const idx = list?.findIndex((p) => p.id === post.id) ?? -1;
+  const prev = idx >= 0 ? list?.[idx + 1] : undefined;
+  const next = idx > 0 ? list?.[idx - 1] : undefined;
 
   return (
     <main className="relative">
@@ -69,32 +86,8 @@ export const BlogPost: React.FC<{ id: string }> = ({ id }) => {
           <p className="text-lg text-[#8492A6] leading-relaxed">{post.excerpt}</p>
         </header>
 
-        <div className="pt-10 space-y-12">
-          {post.sections.map((section) => (
-            <section key={section.heading} className="space-y-4">
-              <h2 className="font-sculptural text-xl sm:text-2xl font-bold text-white">{section.heading}</h2>
-              {section.body.map((para, i) => (
-                <p key={i} className="text-[16px] sm:text-[17px] leading-[1.85] text-[#B4C0D0]">
-                  {para}
-                </p>
-              ))}
-              {section.code && (
-                <div className="rounded-2xl overflow-hidden border border-white/[0.07] bg-[#03060C]">
-                  <div className="px-4 py-2 border-b border-white/[0.06] font-whisper text-[10px] uppercase tracking-widest text-[#64748B]">
-                    {section.code.lang}
-                  </div>
-                  <pre className="p-4 font-whisper text-[12px] sm:text-[13px] text-[#E2E8F0] overflow-x-auto leading-relaxed">
-                    <code>{section.code.content}</code>
-                  </pre>
-                </div>
-              )}
-              {section.callout && (
-                <blockquote className="pl-5 py-1 border-l-2 border-[#2DD4BF] text-[15px] text-[#E2E8F0] leading-relaxed italic">
-                  {section.callout}
-                </blockquote>
-              )}
-            </section>
-          ))}
+        <div className="pt-10">
+          <Markdown source={post.body} />
         </div>
 
         <footer className="mt-14 pt-8 border-t border-white/[0.06] space-y-10">

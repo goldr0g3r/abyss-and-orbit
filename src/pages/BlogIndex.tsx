@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
-import { LAB_POSTS, DomainCategory } from '../data/portfolio';
+import { Rss } from 'lucide-react';
+import { DomainCategory } from '../data/portfolio';
+import { usePostList } from '../lib/posts';
 import { PostCard } from '../components/PostCard';
 import { Reveal } from '../components/effects';
 import { useDocumentTitle } from '../lib/router';
@@ -7,7 +9,8 @@ import { useDocumentTitle } from '../lib/router';
 export const BlogIndex: React.FC = () => {
   useDocumentTitle('Blog · Anandhu Prakash');
   const [filter, setFilter] = useState<DomainCategory>('ALL');
-  const posts = filter === 'ALL' ? LAB_POSTS : LAB_POSTS.filter((p) => p.domain === filter);
+  const all = usePostList();
+  const posts = all ? (filter === 'ALL' ? all : all.filter((p) => p.domain === filter)) : [];
 
   return (
     <main className="relative max-w-5xl mx-auto px-4 sm:px-8 pt-28 sm:pt-36 pb-20">
@@ -24,6 +27,12 @@ export const BlogIndex: React.FC = () => {
           Long-form write-ups on firmware determinism, power electronics, subsea sealing and attitude control:
           what worked, what failed, and the numbers behind both.
         </p>
+        <a
+          href="/rss.xml"
+          className="inline-flex items-center gap-2 py-2 font-whisper text-xs text-[#8492A6] hover:text-[#FBBF24] transition-colors"
+        >
+          <Rss className="w-3.5 h-3.5" /> Subscribe via RSS
+        </a>
       </Reveal>
 
       <Reveal delay={100} className="mb-8">
@@ -58,7 +67,9 @@ export const BlogIndex: React.FC = () => {
             <PostCard post={post} />
           </Reveal>
         ))}
-        {posts.length === 0 && <p className="text-sm text-[#64748B] py-10 text-center">No posts in this category yet.</p>}
+        {!all &&
+          [0, 1, 2].map((i) => <div key={i} className="h-36 rounded-3xl border border-white/[0.05] bg-white/[0.02] animate-pulse" />)}
+        {all && posts.length === 0 && <p className="text-sm text-[#64748B] py-10 text-center">No posts in this category yet.</p>}
       </div>
     </main>
   );

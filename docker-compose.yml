@@ -1,0 +1,12 @@
+services:
+  blog:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    env_file: .env
+    volumes:
+      - blog-data:/data
+
+volumes:
+  blog-data:

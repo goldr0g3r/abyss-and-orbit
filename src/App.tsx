@@ -17,7 +17,6 @@ import {
 import {
   ENGINEER_PROFILE,
   PROJECTS,
-  LAB_POSTS,
   STACK_LAYERS,
   TRAJECTORY_TIMELINE,
   HERO_TELEMETRY_STRIP,
@@ -31,6 +30,8 @@ import { PostCard } from './components/PostCard';
 import { Reveal, useSpotlight, CountUp, ScrollProgress } from './components/effects';
 import { SiteNav, SiteFooter } from './components/SiteNav';
 import { BlogIndex } from './pages/BlogIndex';
+import { AdminPage } from './pages/Admin';
+import { usePostList } from './lib/posts';
 import { BlogPost } from './pages/BlogPost';
 import { StatsProvider } from './lib/stats';
 import { usePath } from './lib/router';
@@ -204,6 +205,7 @@ export function HomePage() {
   const [copied, setCopied] = useState(false);
 
   const { stats, online, sendKudos, bumpMessages } = useStats();
+  const posts = usePostList();
   useInitialHashScroll();
   useDocumentTitle(DEFAULT_TITLE);
 
@@ -471,7 +473,7 @@ export function HomePage() {
         </div>
 
         <div className="space-y-4">
-          {LAB_POSTS.slice(0, 3).map((post, i) => (
+          {(posts ?? []).slice(0, 3).map((post, i) => (
             <Reveal key={post.id} delay={i * 80}>
               <PostCard post={post} />
             </Reveal>
@@ -482,7 +484,7 @@ export function HomePage() {
             to="/blog"
             className="inline-flex items-center gap-2 px-6 py-3 rounded-full border border-white/12 bg-white/[0.03] text-sm font-medium text-white hover:border-[#2DD4BF]/60 hover:text-[#2DD4BF] transition-colors"
           >
-            View all {LAB_POSTS.length} posts
+            {posts ? `View all ${posts.length} posts` : 'View all posts'}
             <ArrowUpRight className="w-4 h-4" />
           </Link>
         </Reveal>
@@ -761,6 +763,7 @@ function Routes() {
   let page: React.ReactNode;
   if (path === '/') page = <HomePage />;
   else if (path === '/blog') page = <BlogIndex />;
+  else if (path === '/admin' || path.startsWith('/admin/')) page = <AdminPage path={path} />;
   else if (postMatch) page = <BlogPost key={postMatch[1]} id={decodeURIComponent(postMatch[1])} />;
   else page = <BlogPost id="" />; // renders the not-found state
 

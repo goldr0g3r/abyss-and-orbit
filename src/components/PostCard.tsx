@@ -1,10 +1,10 @@
 import React from 'react';
 import { ArrowUpRight, Eye } from 'lucide-react';
-import { LabPost } from '../data/portfolio';
+import type { PostSummary } from '../lib/posts-shared';
 import { Link } from '../lib/router';
 import { useStats } from '../lib/stats';
 
-export const PostCard: React.FC<{ post: LabPost }> = ({ post }) => {
+export const PostCard: React.FC<{ post: PostSummary }> = ({ post }) => {
   const { stats } = useStats();
   return (
     <Link

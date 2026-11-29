@@ -7,7 +7,8 @@
 // Env:
 //   PORT                 default 8787
 //   DB_PATH              default ./server/data/portfolio.db
-//   ADMIN_TOKEN          enables GET /api/admin/messages (Bearer token)
+//   ADMIN_TOKEN          enables the admin API + /admin editor (Bearer token)
+//   SITE_URL             public origin used in RSS/sitemap/meta (default: from Host header)
 //   NOTIFY_WEBHOOK_URL   optional Discord/Slack-style webhook pinged on new messages
 //   TRUST_PROXY=1        read client IP from X-Forwarded-For (behind a reverse proxy)
 
@@ -18,6 +19,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { PROJECTS, LAB_POSTS, TERMINAL_COMMANDS, ENGINEER_PROFILE } from '../src/data/portfolio.ts';
+import { DOMAINS, labPostToPost, readTimeFor, slugify } from '../src/lib/posts-shared.ts';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Works both from server/ (source) and server/dist/ (bundle).
@@ -28,10 +30,10 @@ const DIST = path.join(ROOT, 'dist');
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || '';
 const WEBHOOK = process.env.NOTIFY_WEBHOOK_URL || '';
 const TRUST_PROXY = process.env.TRUST_PROXY === '1';
+const SITE_URL = (process.env.SITE_URL || '').replace(/\/+$/, '');
 const STARTED_AT = Date.now();
 
 const PROJECT_IDS = new Set(PROJECTS.map((p) => p.id));
-const POST_IDS = new Set(LAB_POSTS.map((p) => p.id));
 
 // ---------------------------------------------------------------- database
 fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
@@ -51,6 +53,20 @@ db.exec(`
     key   TEXT PRIMARY KEY,
     value INTEGER NOT NULL DEFAULT 0
   );
+  CREATE TABLE IF NOT EXISTS posts (
+    id         TEXT PRIMARY KEY,
+    log_code   TEXT NOT NULL,
+    title      TEXT NOT NULL,
+    excerpt    TEXT NOT NULL DEFAULT '',
+    domain     TEXT NOT NULL,
+    tags       TEXT NOT NULL DEFAULT '[]',
+    body       TEXT NOT NULL DEFAULT '',
+    status     TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'published')),
+    date       TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS posts_public ON posts (status, date);
   CREATE TABLE IF NOT EXISTS kudos (
     project_id TEXT NOT NULL,
     ip_hash    TEXT NOT NULL,
@@ -76,6 +92,57 @@ const q = {
   kudosFor: db.prepare('SELECT COUNT(*) AS n FROM kudos WHERE project_id = ?'),
   kudosAll: db.prepare('SELECT project_id, COUNT(*) AS n FROM kudos GROUP BY project_id'),
   kudosMine: db.prepare('SELECT project_id FROM kudos WHERE ip_hash = ?'),
+};
+
+// Seed the blog with the original posts the first time the database is created.
+if (Number(db.prepare('SELECT COUNT(*) AS n FROM posts').get().n) === 0) {
+  const ins = db.prepare(
+    'INSERT INTO posts (id, log_code, title, excerpt, domain, tags, body, status, date) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  );
+  for (const p of LAB_POSTS.map(labPostToPost)) {
+    ins.run(p.id, p.logCode, p.title, p.excerpt, p.domain, JSON.stringify(p.tags), p.body, p.status, p.date);
+  }
+}
+
+const POST_COLS = 'id, log_code, title, excerpt, domain, tags, body, status, date, updated_at';
+const SITE_NAME = 'Anandhu Prakash';
+const PUBLIC = "status = 'published' AND date <= date('now')";
+Object.assign(q, {
+  publicPosts: db.prepare(`SELECT ${POST_COLS} FROM posts WHERE ${PUBLIC} ORDER BY date DESC, created_at DESC`),
+  publicPost: db.prepare(`SELECT ${POST_COLS} FROM posts WHERE id = ? AND ${PUBLIC}`),
+  allPosts: db.prepare(`SELECT ${POST_COLS} FROM posts ORDER BY date DESC, created_at DESC`),
+  anyPost: db.prepare(`SELECT ${POST_COLS} FROM posts WHERE id = ?`),
+  insertPost: db.prepare(
+    'INSERT INTO posts (id, log_code, title, excerpt, domain, tags, body, status, date) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  ),
+  updatePost: db.prepare(
+    "UPDATE posts SET id = ?, title = ?, excerpt = ?, domain = ?, tags = ?, body = ?, status = ?, date = ?, updated_at = datetime('now') WHERE id = ?"
+  ),
+  deletePost: db.prepare('DELETE FROM posts WHERE id = ?'),
+  maxLogCode: db.prepare("SELECT MAX(CAST(SUBSTR(log_code, 5) AS INTEGER)) AS n FROM posts WHERE log_code LIKE 'LOG-%'"),
+  renameCounter: db.prepare('UPDATE OR REPLACE counters SET key = ? WHERE key = ?'),
+  deleteCounter: db.prepare('DELETE FROM counters WHERE key = ?'),
+});
+
+function rowToPost(r) {
+  return {
+    id: r.id,
+    logCode: r.log_code,
+    title: r.title,
+    excerpt: r.excerpt,
+    domain: r.domain,
+    tags: JSON.parse(r.tags),
+    date: r.date,
+    readTime: readTimeFor(r.body),
+    status: r.status,
+    updatedAt: r.updated_at,
+    body: r.body,
+  };
+}
+/** Card/list shape: no body, no draft metadata. */
+const summary = (r) => {
+  const { body, status, updatedAt, ...rest } = rowToPost(r);
+  return rest;
 };
 
 const counter = (key) => Number(q.getCounter.get(key)?.value ?? 0);
@@ -201,6 +268,96 @@ async function notify(msg) {
   }
 }
 
+// ---------------------------------------------------------------- admin
+function isAdmin(req, ip) {
+  const auth = req.headers.authorization || '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+  if (!ADMIN_TOKEN || !token) return false;
+  // Lock out brute force: 10 wrong tokens per 15 minutes per visitor.
+  const b = buckets.get(`authfail:${ip}`);
+  if (b && b.count >= 10 && Date.now() <= b.reset) return false;
+  const ok =
+    token.length === ADMIN_TOKEN.length && crypto.timingSafeEqual(Buffer.from(token), Buffer.from(ADMIN_TOKEN));
+  if (!ok) rateLimited(`authfail:${ip}`, 10, 15 * 60_000);
+  return ok;
+}
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const today = () => new Date().toISOString().slice(0, 10);
+
+/** Validates an admin post payload. Returns { post } or { errors }. */
+function validatePost(body, existing) {
+  const title = clean(body.title, 200);
+  const id = clean(body.id, 80) ? slugify(clean(body.id, 80)) : existing?.id ?? slugify(title);
+  const content = typeof body.body === 'string' ? body.body.replace(/\r\n/g, '\n').slice(0, 200_000) : '';
+  const firstPara = content.split(/\n{2,}/).find((b) => b.trim() && !/^(#|```|>|!\[)/.test(b.trim())) ?? '';
+  const excerpt = clean(body.excerpt, 400) || firstPara.replace(/[*_`#>\[\]]/g, '').trim().slice(0, 220);
+  const domain = String(body.domain || '').toUpperCase();
+  const rawTags = Array.isArray(body.tags) ? body.tags : String(body.tags || '').split(',');
+  const tags = [...new Set(rawTags.map((t) => clean(String(t), 30)).filter(Boolean))].slice(0, 10);
+  const date = clean(body.date, 10) || existing?.date || today();
+  const status = body.status === 'published' ? 'published' : 'draft';
+
+  const errors = {};
+  if (title.length < 3) errors.title = 'Give the post a title (3+ characters).';
+  if (!/^[a-z0-9][a-z0-9-]{1,79}$/.test(id)) errors.id = 'Use 2–80 lowercase letters, numbers and dashes.';
+  if (!DOMAINS.includes(domain)) errors.domain = `Pick one of ${DOMAINS.join(', ')}.`;
+  if (!DATE_RE.test(date) || Number.isNaN(Date.parse(date))) errors.date = 'Use the format YYYY-MM-DD.';
+  if (status === 'published' && content.trim().length < 20) errors.body = 'Write at least a few lines before publishing.';
+  if (Object.keys(errors).length) return { errors };
+  return { post: { id, title, excerpt, domain, tags, body: content, date, status } };
+}
+
+function origin(req) {
+  if (SITE_URL) return SITE_URL;
+  const proto = TRUST_PROXY && req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http';
+  return `${proto}://${req.headers.host || 'localhost'}`;
+}
+
+const esc = (s) =>
+  String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+function rss(req) {
+  const base = origin(req);
+  const items = q.publicPosts
+    .all()
+    .slice(0, 30)
+    .map((r) => {
+      const p = summary(r);
+      return `    <item>
+      <title>${esc(p.title)}</title>
+      <link>${base}/blog/${p.id}</link>
+      <guid isPermaLink="true">${base}/blog/${p.id}</guid>
+      <pubDate>${new Date(p.date + 'T09:00:00Z').toUTCString()}</pubDate>
+      <category>${esc(p.domain)}</category>
+      <description>${esc(p.excerpt)}</description>
+    </item>`;
+    })
+    .join('\n');
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
+  <channel>
+    <title>${esc(SITE_NAME)} · Blog</title>
+    <link>${base}/blog</link>
+    <atom:link href="${base}/rss.xml" rel="self" type="application/rss+xml" />
+    <description>Notes from the bench: embedded firmware, marine and space robotics.</description>
+    <language>en</language>
+${items}
+  </channel>
+</rss>
+`;
+}
+
+function sitemap(req) {
+  const base = origin(req);
+  const urls = [`${base}/`, `${base}/blog`, ...q.publicPosts.all().map((r) => `${base}/blog/${r.id}`)];
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+${urls.map((u) => `  <url><loc>${esc(u)}</loc></url>`).join('\n')}
+</urlset>
+`;
+}
+
 // ---------------------------------------------------------------- terminal
 function runTerminal(raw, req) {
   const cmd = raw.trim().toLowerCase().split(/\s+/)[0] || '';
@@ -255,9 +412,21 @@ async function handleApi(req, res, url) {
     return send(res, 200, { visits, counted });
   }
 
-  let m = pathname.match(/^\/api\/posts\/([a-z0-9-]+)\/view$/);
+  if (pathname === '/api/posts' && method === 'GET') {
+    return send(res, 200, { posts: q.publicPosts.all().map(summary) });
+  }
+
+  let m = pathname.match(/^\/api\/posts\/([a-z0-9-]+)$/);
+  if (m && method === 'GET') {
+    const row = q.publicPost.get(m[1]);
+    if (!row) return send(res, 404, { error: 'Post not found' });
+    const { status, ...post } = rowToPost(row);
+    return send(res, 200, { post });
+  }
+
+  m = pathname.match(/^\/api\/posts\/([a-z0-9-]+)\/view$/);
   if (m && method === 'POST') {
-    if (!POST_IDS.has(m[1])) return send(res, 404, { error: 'Unknown post' });
+    if (!q.publicPost.get(m[1])) return send(res, 404, { error: 'Unknown post' });
     const counted = !rateLimited(`view:${m[1]}:${ip}`, 1, 10 * 60_000);
     const key = `post:${m[1]}`;
     const views = counted ? Number(q.bump.get(key).value) : counter(key);
@@ -306,20 +475,63 @@ async function handleApi(req, res, url) {
     return send(res, 201, { ok: true, id: Number(r.lastInsertRowid) });
   }
 
-  if (pathname === '/api/admin/messages' && method === 'GET') {
-    const auth = req.headers.authorization || '';
-    const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
-    const ok =
-      ADMIN_TOKEN &&
-      token.length === ADMIN_TOKEN.length &&
-      crypto.timingSafeEqual(Buffer.from(token), Buffer.from(ADMIN_TOKEN));
-    if (!ok) return send(res, 401, { error: 'Unauthorized' });
-    const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 50));
-    const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0);
-    return send(res, 200, {
-      total: Number(q.countMessages.get().n),
-      messages: q.listMessages.all(limit, offset),
-    });
+  if (pathname.startsWith('/api/admin/')) {
+    if (!isAdmin(req, ip)) return send(res, 401, { error: 'Unauthorized' });
+
+    if (pathname === '/api/admin/session' && method === 'GET') return send(res, 200, { ok: true });
+
+    if (pathname === '/api/admin/messages' && method === 'GET') {
+      const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 50));
+      const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0);
+      return send(res, 200, {
+        total: Number(q.countMessages.get().n),
+        messages: q.listMessages.all(limit, offset),
+      });
+    }
+
+    if (pathname === '/api/admin/posts' && method === 'GET') {
+      return send(res, 200, { posts: q.allPosts.all().map((r) => {
+        const { body, ...p } = rowToPost(r);
+        return p;
+      }) });
+    }
+
+    if (pathname === '/api/admin/posts' && method === 'POST') {
+      const { post, errors } = validatePost(await readJson(req, 512 * 1024));
+      if (errors) return send(res, 422, { error: 'Validation failed', fields: errors });
+      if (q.anyPost.get(post.id)) return send(res, 409, { error: 'A post with that URL already exists.', fields: { id: 'Already taken.' } });
+      const logCode = `LOG-${String(Number(q.maxLogCode.get().n ?? 0) + 1).padStart(3, '0')}`;
+      q.insertPost.run(post.id, logCode, post.title, post.excerpt, post.domain, JSON.stringify(post.tags), post.body, post.status, post.date);
+      console.log(`[blog] created ${post.id} (${post.status})`);
+      return send(res, 201, { post: rowToPost(q.anyPost.get(post.id)) });
+    }
+
+    m = pathname.match(/^\/api\/admin\/posts\/([a-z0-9-]+)$/);
+    if (m) {
+      const existing = q.anyPost.get(m[1]);
+      if (!existing) return send(res, 404, { error: 'Post not found' });
+      if (method === 'GET') return send(res, 200, { post: rowToPost(existing) });
+
+      if (method === 'PUT') {
+        const { post, errors } = validatePost(await readJson(req, 512 * 1024), existing);
+        if (errors) return send(res, 422, { error: 'Validation failed', fields: errors });
+        if (post.id !== m[1] && q.anyPost.get(post.id)) {
+          return send(res, 409, { error: 'A post with that URL already exists.', fields: { id: 'Already taken.' } });
+        }
+        q.updatePost.run(post.id, post.title, post.excerpt, post.domain, JSON.stringify(post.tags), post.body, post.status, post.date, m[1]);
+        if (post.id !== m[1]) q.renameCounter.run(`post:${post.id}`, `post:${m[1]}`);
+        console.log(`[blog] updated ${post.id} (${post.status})`);
+        return send(res, 200, { post: rowToPost(q.anyPost.get(post.id)) });
+      }
+
+      if (method === 'DELETE') {
+        q.deletePost.run(m[1]);
+        q.deleteCounter.run(`post:${m[1]}`);
+        console.log(`[blog] deleted ${m[1]}`);
+        return send(res, 200, { ok: true });
+      }
+    }
+    return send(res, 404, { error: 'Not found' });
   }
 
   return send(res, 404, { error: 'Not found' });
@@ -339,7 +551,44 @@ const MIME = {
   '.json': 'application/json',
 };
 
+function sendText(res, type, body) {
+  res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': type, 'Cache-Control': 'public, max-age=300' });
+  res.end(body);
+}
+
+/** Per-page <title>, description and Open Graph tags, so shared links and crawlers see the post. */
+function pageMeta(req, pathname) {
+  const site = `${SITE_NAME} · Embedded, Marine & Space Robotics`;
+  const m = pathname.match(/^\/blog\/([a-z0-9-]+)\/?$/);
+  const row = m && q.publicPost.get(m[1]);
+  if (row) return { title: `${row.title} · ${SITE_NAME}`, description: row.excerpt, type: 'article', path: pathname };
+  if (pathname === '/blog') return { title: `Blog · ${SITE_NAME}`, description: 'Notes from the bench: embedded firmware, marine and space robotics.', type: 'website', path: pathname };
+  return { title: site, description: ENGINEER_PROFILE.headline, type: 'website', path: pathname };
+}
+
+function renderIndex(req, pathname) {
+  const html = fs.readFileSync(path.join(DIST, 'index.html'), 'utf8');
+  const meta = pageMeta(req, pathname);
+  const url = origin(req) + meta.path;
+  const tags = [
+    `<meta name="description" content="${esc(meta.description)}" />`,
+    `<meta property="og:title" content="${esc(meta.title)}" />`,
+    `<meta property="og:description" content="${esc(meta.description)}" />`,
+    `<meta property="og:type" content="${meta.type}" />`,
+    `<meta property="og:url" content="${esc(url)}" />`,
+    `<meta name="twitter:card" content="summary" />`,
+    `<link rel="canonical" href="${esc(url)}" />`,
+    pathname.startsWith('/admin') ? '<meta name="robots" content="noindex, nofollow" />' : '',
+  ].join('\n    ');
+  return html.replace(/<title>[\s\S]*?<\/title>/, `<title>${esc(meta.title)}</title>\n    ${tags}`);
+}
+
 function serveStatic(req, res, url) {
+  if (url.pathname === '/rss.xml') return sendText(res, 'application/rss+xml; charset=utf-8', rss(req));
+  if (url.pathname === '/sitemap.xml') return sendText(res, 'application/xml; charset=utf-8', sitemap(req));
+  if (url.pathname === '/robots.txt') {
+    return sendText(res, 'text/plain; charset=utf-8', `User-agent: *\nDisallow: /admin\nDisallow: /api/\nSitemap: ${origin(req)}/sitemap.xml\n`);
+  }
   if (!fs.existsSync(DIST)) {
     res.writeHead(404, { 'Content-Type': 'text/plain' });
     return res.end('Frontend not built. Run `npm run build`, or use the Vite dev server.');
@@ -356,7 +605,18 @@ function serveStatic(req, res, url) {
     res.writeHead(403);
     return res.end();
   }
-  if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(DIST, 'index.html');
+  if (!fs.existsSync(file) || fs.statSync(file).isDirectory() || file === path.join(DIST, 'index.html')) {
+    // Unknown or unpublished posts get a real 404 status (the app renders the not-found page).
+    const m = url.pathname.match(/^\/blog\/([^/]+)\/?$/);
+    const status = m && !q.publicPost.get(m[1]) ? 404 : 200;
+    res.writeHead(status, {
+      ...SECURITY_HEADERS,
+      'Content-Type': MIME['.html'],
+      'Cache-Control': 'no-cache',
+      ...(url.pathname.startsWith('/admin') ? { 'X-Robots-Tag': 'noindex' } : {}),
+    });
+    return res.end(renderIndex(req, url.pathname));
+  }
   const ext = path.extname(file);
   const immutable = file.includes(`${path.sep}assets${path.sep}`);
   res.writeHead(200, {
@@ -383,7 +643,7 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, () => {
   console.log(`[api] listening on http://localhost:${PORT}  (db: ${path.relative(ROOT, DB_PATH)})`);
-  if (!ADMIN_TOKEN) console.log('[api] ADMIN_TOKEN not set — /api/admin/messages disabled');
+  if (!ADMIN_TOKEN) console.log('[api] ADMIN_TOKEN not set — admin API and /admin editor disabled');
 });
 
 const shutdown = () => server.close(() => (db.close(), process.exit(0)));

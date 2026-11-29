@@ -8,6 +8,8 @@ export default defineConfig({
     // Forward API calls to the Node backend (npm run server) during development.
     proxy: {
       '/api': `http://localhost:${process.env.API_PORT ?? 8787}`,
+      '/rss.xml': `http://localhost:${process.env.API_PORT ?? 8787}`,
+      '/sitemap.xml': `http://localhost:${process.env.API_PORT ?? 8787}`,
     },
   },
 });

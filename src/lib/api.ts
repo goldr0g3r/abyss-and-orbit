@@ -1,3 +1,5 @@
+import type { Post, PostSummary } from './posts-shared';
+
 // Thin client for the portfolio backend (server/index.mjs). Every call degrades
 // gracefully: if the API is offline, the site still renders with static content.
 
@@ -35,7 +37,38 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 const post = <T>(path: string, body?: unknown) =>
   request<T>(path, { method: 'POST', body: body ? JSON.stringify(body) : undefined });
 
+export interface AdminPost extends Omit<Post, 'body'> {
+  body?: string;
+}
+export interface AdminMessage {
+  id: number;
+  name: string;
+  email: string;
+  message: string;
+  created_at: string;
+}
+export type PostInput = Pick<Post, 'title' | 'excerpt' | 'domain' | 'tags' | 'date' | 'body' | 'status'> & { id?: string };
+
+const authed = (token: string, init: RequestInit = {}): RequestInit => ({
+  ...init,
+  headers: { Authorization: `Bearer ${token}` },
+});
+
+export const admin = {
+  session: (t: string) => request<{ ok: true }>('/admin/session', authed(t)),
+  posts: (t: string) => request<{ posts: AdminPost[] }>('/admin/posts', authed(t)),
+  post: (t: string, id: string) => request<{ post: Post }>(`/admin/posts/${id}`, authed(t)),
+  create: (t: string, body: PostInput) =>
+    request<{ post: Post }>('/admin/posts', authed(t, { method: 'POST', body: JSON.stringify(body) })),
+  update: (t: string, id: string, body: PostInput) =>
+    request<{ post: Post }>(`/admin/posts/${id}`, authed(t, { method: 'PUT', body: JSON.stringify(body) })),
+  remove: (t: string, id: string) => request<{ ok: true }>(`/admin/posts/${id}`, authed(t, { method: 'DELETE' })),
+  messages: (t: string) => request<{ total: number; messages: AdminMessage[] }>('/admin/messages?limit=200', authed(t)),
+};
+
 export const api = {
+  posts: () => request<{ posts: PostSummary[] }>('/posts'),
+  post: (id: string) => request<{ post: Post }>(`/posts/${encodeURIComponent(id)}`),
   stats: () => request<SiteStats>('/stats'),
   visit: () => post<{ visits: number }>('/visit'),
   viewPost: (id: string) => post<{ id: string; views: number }>(`/posts/${id}/view`),
