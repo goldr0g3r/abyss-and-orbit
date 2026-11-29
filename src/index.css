@@ -211,16 +211,18 @@
   box-shadow: 0 0 0 1px rgba(45,212,191, 0.7), 0 16px 50px -8px rgba(45,212,191, 0.5);
 }
 
-/* Scroll reveal */
-.reveal {
-  opacity: 0;
-  transform: translateY(28px);
-  transition: opacity 0.8s cubic-bezier(0.2, 0.7, 0.2, 1), transform 0.8s cubic-bezier(0.2, 0.7, 0.2, 1);
-  transition-delay: var(--delay, 0ms);
+/* Scroll reveal: pure CSS (scroll-driven animation). Content is visible by default,
+   so crawlers, no-JS visitors and browsers without support see everything. */
+@keyframes reveal-in {
+  from { opacity: 0; transform: translateY(28px); }
+  to { opacity: 1; transform: none; }
 }
-.reveal.is-visible {
-  opacity: 1;
-  transform: none;
+@supports (animation-timeline: view()) {
+  .reveal {
+    animation: reveal-in linear both;
+    animation-timeline: view();
+    animation-range: entry 0% entry 55%;
+  }
 }
 
 /* Kudos pop */
@@ -271,7 +273,7 @@ select.field option { background: #05080F; color: #fff; }
     transition-duration: 0.001ms !important;
   }
   html { scroll-behavior: auto; }
-  .reveal { opacity: 1; transform: none; }
+  .reveal { animation: none !important; opacity: 1; transform: none; }
 }
 
 @keyframes fadein {

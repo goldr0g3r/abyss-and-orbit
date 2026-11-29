@@ -1,20 +1,19 @@
-# ---- build: type-check, build the site, bundle the server
-FROM node:22-alpine AS build
+# One image: the server rebuilds the static site (astro build) whenever posts change,
+# so the runtime keeps the source and node_modules.
+FROM node:22-slim
 WORKDIR /app
-COPY package.json package-lock.json ./
-RUN npm ci
-COPY . .
-RUN npm run build
+ENV ASTRO_TELEMETRY_DISABLED=1
 
-# ---- run: no node_modules needed (the server is a single bundled file)
-FROM node:22-alpine
-WORKDIR /app
-ENV NODE_ENV=production PORT=8787 DB_PATH=/data/portfolio.db
-COPY --from=build /app/dist ./dist
-COPY --from=build /app/server/dist ./server/dist
-RUN mkdir -p /data && chown node:node /data
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
+
+COPY . .
+# Initial build with the built-in posts; on start the server rebuilds from the database.
+RUN npm run build && mkdir -p /data && chown -R node:node /app /data
+
 USER node
+ENV NODE_ENV=production PORT=8787 DB_PATH=/data/portfolio.db
 VOLUME /data
 EXPOSE 8787
-HEALTHCHECK --interval=30s --timeout=3s CMD wget -qO- http://localhost:8787/api/health || exit 1
+HEALTHCHECK --interval=30s --timeout=3s CMD node -e "fetch('http://localhost:8787/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 CMD ["node", "--no-warnings", "server/dist/server.mjs"]

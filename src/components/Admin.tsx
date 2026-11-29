@@ -17,12 +17,11 @@ import {
   Quote,
   Trash2,
 } from 'lucide-react';
-import { admin, AdminMessage, AdminPost, ApiError, PostInput } from '../lib/api';
+import { admin, AdminMessage, AdminPost, ApiError, BuildState, PostInput } from '../lib/api';
 import { DOMAINS, PostDomain, PostStatus, readTimeFor, slugify } from '../lib/posts-shared';
-import { invalidatePosts } from '../lib/posts';
-import { Link, navigate, useDocumentTitle } from '../lib/router';
+import { Link, navigate, useDocumentTitle, useSearch } from '../lib/router';
 import { useStats } from '../lib/stats';
-import { Markdown } from '../components/Markdown';
+import { Markdown } from './Markdown';
 
 // ---------------------------------------------------------------- token storage
 const KEY = 'ap-admin-token';
@@ -57,9 +56,76 @@ let flash: { kind: 'ok' | 'err'; text: string } | null = null;
 const today = () => new Date().toISOString().slice(0, 10);
 const errText = (e: unknown) => (e instanceof Error ? e.message : 'Something went wrong.');
 
+// ---------------------------------------------------------------- build status
+// Saving a post makes the server rebuild the static site; this shows its progress.
+const buildPings = new Set<() => void>();
+const pingBuild = () => buildPings.forEach((fn) => fn());
+
+const BuildBadge: React.FC<{ token: string }> = ({ token }) => {
+  const [b, setB] = useState<BuildState | null>(null);
+  const [tick, setTick] = useState(0);
+
+  useEffect(() => {
+    const fn = () => setTick((t) => t + 1);
+    buildPings.add(fn);
+    return () => void buildPings.delete(fn);
+  }, []);
+
+  useEffect(() => {
+    let live = true;
+    let timer = 0;
+    const poll = async () => {
+      try {
+        const s = await admin.build(token);
+        if (!live) return;
+        setB(s);
+        if (s.state === 'building' || s.state === 'queued') timer = window.setTimeout(poll, 1500);
+      } catch {
+        /* offline: leave the last known state */
+      }
+    };
+    // Give the server a moment to queue the build after a save.
+    timer = window.setTimeout(poll, tick ? 400 : 0);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [token, tick]);
+
+  if (!b) return null;
+  const busy = b.state === 'building' || b.state === 'queued';
+  const time = b.lastBuiltAt ? new Date(b.lastBuiltAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : null;
+  return (
+    <div role="status" className="inline-flex items-center gap-2 font-whisper text-[11px]">
+      <span
+        className={`w-2 h-2 rounded-full ${busy ? 'bg-[#FBBF24] animate-pulse' : b.state === 'failed' ? 'bg-[#FB7185]' : 'bg-[#2DD4BF]'}`}
+      />
+      {busy ? (
+        <span className="text-[#FBBF24]">Rebuilding site…</span>
+      ) : b.state === 'failed' ? (
+        <>
+          <span className="text-[#FB7185]" title={b.error ?? ''}>
+            Build failed, live site unchanged
+          </span>
+          <button
+            type="button"
+            onClick={() => admin.rebuild(token).then(setB).then(pingBuild).catch(() => {})}
+            className="underline text-[#CBD5E1] cursor-pointer"
+          >
+            Retry
+          </button>
+        </>
+      ) : (
+        <span className="text-[#64748B]">Site up to date{time ? ` · built ${time}` : ''}</span>
+      )}
+    </div>
+  );
+};
+
 // ---------------------------------------------------------------- page shell
-export const AdminPage: React.FC<{ path: string }> = ({ path }) => {
+export const AdminPage: React.FC = () => {
   useDocumentTitle('Admin · Anandhu Prakash');
+  const params = new URLSearchParams(useSearch());
   const [token, setToken] = useState(store.get);
   const [checked, setChecked] = useState(false);
 
@@ -97,16 +163,19 @@ export const AdminPage: React.FC<{ path: string }> = ({ path }) => {
   if (!checked) return <main className="min-h-screen" />;
   if (!token) return <Login onToken={setToken} />;
 
-  const edit = path.match(/^\/admin\/edit\/([a-z0-9-]+)$/);
+  const edit = params.get('edit');
   let view: React.ReactNode;
-  if (path === '/admin/new') view = <Editor token={token} onAuthError={onAuthError} />;
-  else if (edit) view = <Editor key={edit[1]} token={token} id={edit[1]} onAuthError={onAuthError} />;
-  else view = <Dashboard token={token} tab={path === '/admin/messages' ? 'messages' : 'posts'} onAuthError={onAuthError} />;
+  if (params.get('view') === 'new') view = <Editor token={token} onAuthError={onAuthError} />;
+  else if (edit) view = <Editor key={edit} token={token} id={edit} onAuthError={onAuthError} />;
+  else view = <Dashboard token={token} tab={params.get('view') === 'messages' ? 'messages' : 'posts'} onAuthError={onAuthError} />;
 
   return (
     <main className="relative max-w-6xl mx-auto px-4 sm:px-8 pt-24 sm:pt-32 pb-20">
       <div className="flex items-center justify-between gap-3 mb-8">
-        <div className="font-whisper text-xs uppercase tracking-[0.3em] text-[#2DD4BF]">Admin · Blog studio</div>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+          <div className="font-whisper text-xs uppercase tracking-[0.3em] text-[#2DD4BF]">Admin · Blog studio</div>
+          <BuildBadge token={token} />
+        </div>
         <button
           type="button"
           onClick={signOut}
@@ -223,13 +292,13 @@ const Dashboard: React.FC<{ token: string; tab: 'posts' | 'messages'; onAuthErro
           <Link to="/admin" className={tabCls(tab === 'posts')}>
             Posts
           </Link>
-          <Link to="/admin/messages" className={tabCls(tab === 'messages')}>
+          <Link to="/admin?view=messages" className={tabCls(tab === 'messages')}>
             Messages
           </Link>
         </div>
         {tab === 'posts' && (
           <Link
-            to="/admin/new"
+            to="/admin?view=new"
             className="btn-glow inline-flex items-center gap-1.5 px-5 py-2.5 rounded-full bg-[#2DD4BF] text-[#02040A] text-sm font-semibold hover:bg-[#5EEAD4]"
           >
             <Plus className="w-4 h-4" /> New post
@@ -257,7 +326,7 @@ const Dashboard: React.FC<{ token: string; tab: 'posts' | 'messages'; onAuthErro
                     · <Eye className="w-3 h-3" /> {stats?.postViews[p.id] ?? 0}
                   </span>
                 </div>
-                <Link to={`/admin/edit/${p.id}`} className="block font-semibold text-white hover:text-[#2DD4BF] transition-colors truncate">
+                <Link to={`/admin?edit=${p.id}`} className="block font-semibold text-white hover:text-[#2DD4BF] transition-colors truncate">
                   {p.title}
                 </Link>
                 <div className="font-whisper text-[11px] text-[#64748B] truncate">/blog/{p.id}</div>
@@ -272,7 +341,7 @@ const Dashboard: React.FC<{ token: string; tab: 'posts' | 'messages'; onAuthErro
                   </Link>
                 )}
                 <Link
-                  to={`/admin/edit/${p.id}`}
+                  to={`/admin?edit=${p.id}`}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs text-[#02040A] bg-white hover:bg-[#5EEAD4]"
                 >
                   <PenLine className="w-3.5 h-3.5" /> Edit
@@ -408,15 +477,19 @@ const Editor: React.FC<{ token: string; id?: string; onAuthError: (e: unknown) =
         setForm(f);
         setSaved(f);
         setLogCode(post.logCode);
-        invalidatePosts();
+        pingBuild();
         const live = post.status === 'published';
         const msg = {
           kind: 'ok' as const,
-          text: live ? (post.date > today() ? `Scheduled for ${post.date}.` : 'Published. It’s live on the blog.') : 'Draft saved.',
+          text: live
+            ? post.date > today()
+              ? `Scheduled for ${post.date}. It goes live that day.`
+              : 'Published. The site is rebuilding; the post is live in a few seconds.'
+            : 'Draft saved.',
         };
         if (post.id !== id) {
           flash = msg;
-          navigate(`/admin/edit/${post.id}`);
+          navigate(`/admin?edit=${post.id}`);
         } else setNotice(msg);
       } catch (e) {
         if (onAuthError(e)) return;
@@ -446,7 +519,7 @@ const Editor: React.FC<{ token: string; id?: string; onAuthError: (e: unknown) =
     if (!window.confirm(`Delete “${form.title}”? This can’t be undone.`)) return;
     try {
       await admin.remove(token, id);
-      invalidatePosts();
+      pingBuild();
       setSaved(form); // nothing left to warn about
       navigate('/admin');
     } catch (e) {

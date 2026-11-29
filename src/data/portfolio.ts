@@ -239,7 +239,7 @@ export const PROJECTS: ProjectItem[] = [
     domain: 'MARINE',
     status: 'TANK_TRIALS',
     year: '2026',
-    image: '/images/nereus-rov.png',
+    image: '/images/nereus-rov.webp',
     summary:
       'Designed the full electrical power distribution, custom STM32H7 flight controller, and ROS 2 state-estimation pipeline for a compact tethered/tetherless inspection vehicle tested in fresh-water tank trials.',
     keyMetrics: [
@@ -284,7 +284,7 @@ export const PROJECTS: ProjectItem[] = [
     domain: 'SPACE',
     status: 'BENCH_VERIFIED',
     year: '2026',
-    image: '/images/kestrel-orbit.png',
+    image: '/images/kestrel-orbit.webp',
     summary:
       'Mechatronic and embedded control study of a compact 50:1 strain-wave rotary joint designed around space-grade thermal, current-limiting, and deterministic position-feedback constraints.',
     keyMetrics: [
@@ -328,7 +328,7 @@ export const PROJECTS: ProjectItem[] = [
     domain: 'EMBEDDED',
     status: 'BENCH_VERIFIED',
     year: '2025',
-    image: '/images/thalassa-pcb.png',
+    image: '/images/thalassa-pcb.webp',
     summary:
       'From-scratch KiCad 8 schematic capture, 4-layer stackup design, and bare-metal bring-up of an industrial robotics flight & vehicle controller featuring triple-redundant IMUs and isolated telemetry.',
     keyMetrics: [
@@ -371,7 +371,7 @@ export const PROJECTS: ProjectItem[] = [
     domain: 'EMBEDDED',
     status: 'BENCH_VERIFIED',
     year: '2025',
-    image: '/images/sinus-foc.png',
+    image: '/images/sinus-foc.webp',
     summary:
       'Applied B.Tech EEE power-electronics fundamentals to design a compact 48V/30A 3-phase inverter implementing Clarke/Park transforms, Space Vector PWM (SVPWM), and phase-current reconstruction.',
     keyMetrics: [
@@ -414,7 +414,7 @@ export const PROJECTS: ProjectItem[] = [
     domain: 'MARINE',
     status: 'FLIGHT_SIM',
     year: '2026',
-    image: '/images/pelagic-dvl.png',
+    image: '/images/pelagic-dvl.webp',
     summary:
       'Simulation and hardware-in-the-loop (HIL) pipeline fusing simulated Doppler Velocity Log (DVL) bottom-track velocities, IMU pre-integration, and pressure depth inside ROS 2.',
     keyMetrics: [
@@ -457,7 +457,7 @@ export const PROJECTS: ProjectItem[] = [
     domain: 'SPACE',
     status: 'IN_DEVELOPMENT',
     year: '2026',
-    image: '/images/apogee-adcs.png',
+    image: '/images/apogee-adcs.webp',
     summary:
       'Low-friction benchtop attitude determination and control system (ADCS) using a balanced brass flywheel driven by a gimbal BLDC motor under velocity/torque LQR control.',
     keyMetrics: [

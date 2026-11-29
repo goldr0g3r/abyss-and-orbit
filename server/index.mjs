@@ -1,14 +1,19 @@
-// Portfolio backend — zero dependencies (Node >= 22.13: node:http + node:sqlite).
+// Site backend — zero runtime dependencies (Node >= 22.13: node:http + node:sqlite).
 //
 //   npm run server    bundles this file (inlining src/data/portfolio.ts) to
 //                     server/dist/server.mjs with esbuild, then runs it.
-//   API on :8787; also serves the built frontend from ./dist in production.
+//
+// It serves the API on :8787 and the static Astro site from ./dist. Whenever the
+// set of live posts changes (publish, edit, delete, or a scheduled date arriving),
+// it exports the posts to JSON and runs `astro build` into a temp folder, then
+// swaps it in atomically, so every page is plain pre-rendered HTML.
 //
 // Env:
 //   PORT                 default 8787
 //   DB_PATH              default ./server/data/portfolio.db
 //   ADMIN_TOKEN          enables the admin API + /admin editor (Bearer token)
-//   SITE_URL             public origin used in RSS/sitemap/meta (default: from Host header)
+//   SITE_URL             public origin baked into canonical/OG/RSS/sitemap URLs at build time
+//   AUTO_BUILD=0         don't rebuild the static site automatically (e.g. during `astro dev`)
 //   NOTIFY_WEBHOOK_URL   optional Discord/Slack-style webhook pinged on new messages
 //   TRUST_PROXY=1        read client IP from X-Forwarded-For (behind a reverse proxy)
 
@@ -16,10 +21,12 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { PROJECTS, LAB_POSTS, TERMINAL_COMMANDS, ENGINEER_PROFILE } from '../src/data/portfolio.ts';
 import { DOMAINS, labPostToPost, readTimeFor, slugify } from '../src/lib/posts-shared.ts';
+
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Works both from server/ (source) and server/dist/ (bundle).
@@ -27,10 +34,14 @@ const ROOT = path.resolve(HERE, path.basename(HERE) === 'dist' ? '../..' : '..')
 const PORT = Number(process.env.PORT || 8787);
 const DB_PATH = process.env.DB_PATH || path.join(ROOT, 'server', 'data', 'portfolio.db');
 const DIST = path.join(ROOT, 'dist');
+const DIST_NEXT = path.join(ROOT, '.dist-next');
+const DIST_OLD = path.join(ROOT, '.dist-old');
+const POSTS_JSON = path.join(path.dirname(DB_PATH), 'posts.json');
+const ASTRO_CLI = path.join(ROOT, 'node_modules', 'astro', 'astro.js');
+const AUTO_BUILD = process.env.AUTO_BUILD !== '0';
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || '';
 const WEBHOOK = process.env.NOTIFY_WEBHOOK_URL || '';
 const TRUST_PROXY = process.env.TRUST_PROXY === '1';
-const SITE_URL = (process.env.SITE_URL || '').replace(/\/+$/, '');
 const STARTED_AT = Date.now();
 
 const PROJECT_IDS = new Set(PROJECTS.map((p) => p.id));
@@ -105,7 +116,6 @@ if (Number(db.prepare('SELECT COUNT(*) AS n FROM posts').get().n) === 0) {
 }
 
 const POST_COLS = 'id, log_code, title, excerpt, domain, tags, body, status, date, updated_at';
-const SITE_NAME = 'Anandhu Prakash';
 const PUBLIC = "status = 'published' AND date <= date('now')";
 Object.assign(q, {
   publicPosts: db.prepare(`SELECT ${POST_COLS} FROM posts WHERE ${PUBLIC} ORDER BY date DESC, created_at DESC`),
@@ -308,55 +318,85 @@ function validatePost(body, existing) {
   return { post: { id, title, excerpt, domain, tags, body: content, date, status } };
 }
 
-function origin(req) {
-  if (SITE_URL) return SITE_URL;
-  const proto = TRUST_PROXY && req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http';
-  return `${proto}://${req.headers.host || 'localhost'}`;
+// ---------------------------------------------------------------- static site builds
+// Live posts, exactly as the static pages will show them.
+function exportPosts() {
+  const posts = q.publicPosts.all().map((r) => rowToPost(r));
+  const json = JSON.stringify({ posts });
+  return { json, hash: crypto.createHash('sha256').update(json).digest('hex').slice(0, 16) };
 }
 
-const esc = (s) =>
-  String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-
-function rss(req) {
-  const base = origin(req);
-  const items = q.publicPosts
-    .all()
-    .slice(0, 30)
-    .map((r) => {
-      const p = summary(r);
-      return `    <item>
-      <title>${esc(p.title)}</title>
-      <link>${base}/blog/${p.id}</link>
-      <guid isPermaLink="true">${base}/blog/${p.id}</guid>
-      <pubDate>${new Date(p.date + 'T09:00:00Z').toUTCString()}</pubDate>
-      <category>${esc(p.domain)}</category>
-      <description>${esc(p.excerpt)}</description>
-    </item>`;
-    })
-    .join('\n');
-  return `<?xml version="1.0" encoding="UTF-8"?>
-<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
-  <channel>
-    <title>${esc(SITE_NAME)} · Blog</title>
-    <link>${base}/blog</link>
-    <atom:link href="${base}/rss.xml" rel="self" type="application/rss+xml" />
-    <description>Notes from the bench: embedded firmware, marine and space robotics.</description>
-    <language>en</language>
-${items}
-  </channel>
-</rss>
-`;
+const build = { state: 'idle', lastBuiltAt: null, durationMs: null, error: null, hash: null, again: false, timer: null };
+try {
+  build.hash = fs.readFileSync(path.join(DIST, '.build-hash'), 'utf8').trim();
+  build.lastBuiltAt = fs.statSync(path.join(DIST, '.build-hash')).mtime.toISOString();
+} catch {
+  /* never built by this server */
 }
 
-function sitemap(req) {
-  const base = origin(req);
-  const urls = [`${base}/`, `${base}/blog`, ...q.publicPosts.all().map((r) => `${base}/blog/${r.id}`)];
-  return `<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-${urls.map((u) => `  <url><loc>${esc(u)}</loc></url>`).join('\n')}
-</urlset>
-`;
+/** Rebuild if live content differs from what's deployed (or always, with force). */
+function requestBuild(reason, force = false) {
+  if (!AUTO_BUILD && !force) return;
+  if (build.state === 'building') {
+    build.again = true;
+    return;
+  }
+  if (!force && exportPosts().hash === build.hash && fs.existsSync(path.join(DIST, 'index.html'))) return;
+  build.state = 'queued';
+  clearTimeout(build.timer);
+  // Debounce: a burst of saves produces one build.
+  build.timer = setTimeout(() => runBuild(reason), 600);
 }
+
+function runBuild(reason) {
+  const { json, hash } = exportPosts();
+  fs.writeFileSync(POSTS_JSON, json);
+  build.state = 'building';
+  build.again = false;
+  const started = Date.now();
+  console.log(`[build] starting (${reason})`);
+  fs.rmSync(DIST_NEXT, { recursive: true, force: true });
+
+  const child = spawn(process.execPath, [ASTRO_CLI, 'build', '--silent'], {
+    cwd: ROOT,
+    env: { ...process.env, POSTS_JSON, ASTRO_OUT_DIR: DIST_NEXT, ASTRO_TELEMETRY_DISABLED: '1' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let log = '';
+  const keep = (d) => (log = (log + d).slice(-4000));
+  child.stdout.on('data', keep);
+  child.stderr.on('data', keep);
+  child.on('error', (err) => keep(String(err)));
+  child.on('close', (code) => {
+    build.durationMs = Date.now() - started;
+    if (code === 0) {
+      try {
+        fs.writeFileSync(path.join(DIST_NEXT, '.build-hash'), hash);
+        // Swap in the new site: two renames, so requests never see a half-written folder.
+        fs.rmSync(DIST_OLD, { recursive: true, force: true });
+        if (fs.existsSync(DIST)) fs.renameSync(DIST, DIST_OLD);
+        fs.renameSync(DIST_NEXT, DIST);
+        fs.rmSync(DIST_OLD, { recursive: true, force: true });
+        Object.assign(build, { state: 'idle', error: null, hash, lastBuiltAt: new Date().toISOString() });
+        console.log(`[build] done in ${(build.durationMs / 1000).toFixed(1)}s`);
+      } catch (err) {
+        Object.assign(build, { state: 'failed', error: String(err) });
+        console.error('[build] swap failed:', err);
+      }
+    } else {
+      Object.assign(build, { state: 'failed', error: log.trim().slice(-1500) || `astro exited with ${code}` });
+      console.error(`[build] failed (exit ${code}); keeping the previous site.\n${build.error}`);
+    }
+    if (build.again) requestBuild('changes during build');
+  });
+}
+
+const buildStatus = () => ({
+  state: build.state,
+  lastBuiltAt: build.lastBuiltAt,
+  durationMs: build.durationMs,
+  error: build.error,
+});
 
 // ---------------------------------------------------------------- terminal
 function runTerminal(raw, req) {
@@ -480,6 +520,12 @@ async function handleApi(req, res, url) {
 
     if (pathname === '/api/admin/session' && method === 'GET') return send(res, 200, { ok: true });
 
+    if (pathname === '/api/admin/build' && method === 'GET') return send(res, 200, buildStatus());
+    if (pathname === '/api/admin/build' && method === 'POST') {
+      requestBuild('manual', true);
+      return send(res, 202, buildStatus());
+    }
+
     if (pathname === '/api/admin/messages' && method === 'GET') {
       const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 50));
       const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0);
@@ -503,6 +549,7 @@ async function handleApi(req, res, url) {
       const logCode = `LOG-${String(Number(q.maxLogCode.get().n ?? 0) + 1).padStart(3, '0')}`;
       q.insertPost.run(post.id, logCode, post.title, post.excerpt, post.domain, JSON.stringify(post.tags), post.body, post.status, post.date);
       console.log(`[blog] created ${post.id} (${post.status})`);
+      requestBuild(`created ${post.id}`);
       return send(res, 201, { post: rowToPost(q.anyPost.get(post.id)) });
     }
 
@@ -521,6 +568,7 @@ async function handleApi(req, res, url) {
         q.updatePost.run(post.id, post.title, post.excerpt, post.domain, JSON.stringify(post.tags), post.body, post.status, post.date, m[1]);
         if (post.id !== m[1]) q.renameCounter.run(`post:${post.id}`, `post:${m[1]}`);
         console.log(`[blog] updated ${post.id} (${post.status})`);
+        requestBuild(`updated ${post.id}`);
         return send(res, 200, { post: rowToPost(q.anyPost.get(post.id)) });
       }
 
@@ -528,6 +576,7 @@ async function handleApi(req, res, url) {
         q.deletePost.run(m[1]);
         q.deleteCounter.run(`post:${m[1]}`);
         console.log(`[blog] deleted ${m[1]}`);
+        requestBuild(`deleted ${m[1]}`);
         return send(res, 200, { ok: true });
       }
     }
@@ -549,81 +598,56 @@ const MIME = {
   '.webp': 'image/webp',
   '.woff2': 'font/woff2',
   '.json': 'application/json',
+  '.xml': 'application/xml; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
+  '.woff': 'font/woff',
+  '.avif': 'image/avif',
 };
 
-function sendText(res, type, body) {
-  res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': type, 'Cache-Control': 'public, max-age=300' });
-  res.end(body);
-}
-
-/** Per-page <title>, description and Open Graph tags, so shared links and crawlers see the post. */
-function pageMeta(req, pathname) {
-  const site = `${SITE_NAME} · Embedded, Marine & Space Robotics`;
-  const m = pathname.match(/^\/blog\/([a-z0-9-]+)\/?$/);
-  const row = m && q.publicPost.get(m[1]);
-  if (row) return { title: `${row.title} · ${SITE_NAME}`, description: row.excerpt, type: 'article', path: pathname };
-  if (pathname === '/blog') return { title: `Blog · ${SITE_NAME}`, description: 'Notes from the bench: embedded firmware, marine and space robotics.', type: 'website', path: pathname };
-  return { title: site, description: ENGINEER_PROFILE.headline, type: 'website', path: pathname };
-}
-
-function renderIndex(req, pathname) {
-  const html = fs.readFileSync(path.join(DIST, 'index.html'), 'utf8');
-  const meta = pageMeta(req, pathname);
-  const url = origin(req) + meta.path;
-  const tags = [
-    `<meta name="description" content="${esc(meta.description)}" />`,
-    `<meta property="og:title" content="${esc(meta.title)}" />`,
-    `<meta property="og:description" content="${esc(meta.description)}" />`,
-    `<meta property="og:type" content="${meta.type}" />`,
-    `<meta property="og:url" content="${esc(url)}" />`,
-    `<meta name="twitter:card" content="summary" />`,
-    `<link rel="canonical" href="${esc(url)}" />`,
-    pathname.startsWith('/admin') ? '<meta name="robots" content="noindex, nofollow" />' : '',
-  ].join('\n    ');
-  return html.replace(/<title>[\s\S]*?<\/title>/, `<title>${esc(meta.title)}</title>\n    ${tags}`);
+/** Maps a URL path to a built file: exact file, folder/index.html, or name.html. */
+function resolveFile(pathname) {
+  let rel;
+  try {
+    rel = decodeURIComponent(pathname);
+  } catch {
+    return { status: 400 };
+  }
+  const base = path.normalize(path.join(DIST, rel));
+  if (base !== DIST && !base.startsWith(DIST + path.sep)) return { status: 403 };
+  for (const f of [base, path.join(base, 'index.html'), base.replace(/\/+$/, '') + '.html']) {
+    try {
+      if (fs.statSync(f).isFile()) return { status: 200, file: f };
+    } catch {
+      /* try next */
+    }
+  }
+  return { status: 404, file: path.join(DIST, '404.html') };
 }
 
 function serveStatic(req, res, url) {
-  if (url.pathname === '/rss.xml') return sendText(res, 'application/rss+xml; charset=utf-8', rss(req));
-  if (url.pathname === '/sitemap.xml') return sendText(res, 'application/xml; charset=utf-8', sitemap(req));
-  if (url.pathname === '/robots.txt') {
-    return sendText(res, 'text/plain; charset=utf-8', `User-agent: *\nDisallow: /admin\nDisallow: /api/\nSitemap: ${origin(req)}/sitemap.xml\n`);
+  if (!fs.existsSync(path.join(DIST, 'index.html'))) {
+    res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8', 'Retry-After': '10' });
+    return res.end(build.state === 'failed' ? 'The site failed to build. Check the server log.' : 'The site is being built. Refresh in a few seconds.');
   }
-  if (!fs.existsSync(DIST)) {
-    res.writeHead(404, { 'Content-Type': 'text/plain' });
-    return res.end('Frontend not built. Run `npm run build`, or use the Vite dev server.');
-  }
-  let rel;
-  try {
-    rel = decodeURIComponent(url.pathname);
-  } catch {
-    res.writeHead(400);
+  // /blog/ -> /blog (one canonical URL per page)
+  if (url.pathname.length > 1 && url.pathname.endsWith('/')) {
+    res.writeHead(301, { Location: url.pathname.replace(/\/+$/, '') + url.search });
     return res.end();
   }
-  let file = path.normalize(path.join(DIST, rel));
-  if (file !== DIST && !file.startsWith(DIST + path.sep)) {
-    res.writeHead(403);
+  const { status, file } = resolveFile(url.pathname);
+  if (!file || !fs.existsSync(file)) {
+    res.writeHead(status === 200 ? 404 : status);
     return res.end();
-  }
-  if (!fs.existsSync(file) || fs.statSync(file).isDirectory() || file === path.join(DIST, 'index.html')) {
-    // Unknown or unpublished posts get a real 404 status (the app renders the not-found page).
-    const m = url.pathname.match(/^\/blog\/([^/]+)\/?$/);
-    const status = m && !q.publicPost.get(m[1]) ? 404 : 200;
-    res.writeHead(status, {
-      ...SECURITY_HEADERS,
-      'Content-Type': MIME['.html'],
-      'Cache-Control': 'no-cache',
-      ...(url.pathname.startsWith('/admin') ? { 'X-Robots-Tag': 'noindex' } : {}),
-    });
-    return res.end(renderIndex(req, url.pathname));
   }
   const ext = path.extname(file);
-  const immutable = file.includes(`${path.sep}assets${path.sep}`);
-  res.writeHead(200, {
+  const hashed = url.pathname.startsWith('/_astro/');
+  res.writeHead(status, {
     ...SECURITY_HEADERS,
     'Content-Type': MIME[ext] || 'application/octet-stream',
-    'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
+    'Cache-Control': hashed ? 'public, max-age=31536000, immutable' : ext === '.html' ? 'no-cache' : 'public, max-age=3600',
+    ...(url.pathname.startsWith('/admin') ? { 'X-Robots-Tag': 'noindex' } : {}),
   });
+  if (req.method === 'HEAD') return res.end();
   fs.createReadStream(file).pipe(res);
 }
 
@@ -644,6 +668,10 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, () => {
   console.log(`[api] listening on http://localhost:${PORT}  (db: ${path.relative(ROOT, DB_PATH)})`);
   if (!ADMIN_TOKEN) console.log('[api] ADMIN_TOKEN not set — admin API and /admin editor disabled');
+  // Build on start if the deployed site is missing or out of date.
+  requestBuild('startup');
+  // Scheduled posts go live when their date arrives: check every 10 minutes.
+  setInterval(() => requestBuild('schedule check'), 10 * 60_000).unref();
 });
 
 const shutdown = () => server.close(() => (db.close(), process.exit(0)));

@@ -1,0 +1,22 @@
+---
+import Base from '../layouts/Base.astro';
+import { HomePage, DEFAULT_TITLE } from '../components/HomePage';
+import { ENGINEER_PROFILE } from '../data/portfolio';
+import { getPosts, toSummary } from '../lib/content';
+
+const posts = getPosts();
+const description =
+  'Embedded systems engineer and robotics researcher building firmware, power electronics and control for marine (ROV/AUV) and space hardware.';
+const person = {
+  '@context': 'https://schema.org',
+  '@type': 'Person',
+  name: 'Anandhu Prakash',
+  jobTitle: ENGINEER_PROFILE.role,
+  url: Astro.site?.href,
+  knowsAbout: ['Embedded systems', 'STM32', 'FreeRTOS', 'Marine robotics', 'Space robotics', 'Field-oriented control'],
+};
+---
+
+<Base title={DEFAULT_TITLE} description={description} jsonLd={person}>
+  <HomePage client:load posts={posts.slice(0, 3).map(toSummary)} postCount={posts.length} />
+</Base>

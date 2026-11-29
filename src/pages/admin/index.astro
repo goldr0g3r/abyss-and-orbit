@@ -1,0 +1,8 @@
+---
+import Base from '../../layouts/Base.astro';
+import { AdminPage } from '../../components/Admin';
+---
+
+<Base title="Admin · Anandhu Prakash" description="Blog studio." noindex>
+  <AdminPage client:only="react" />
+</Base>

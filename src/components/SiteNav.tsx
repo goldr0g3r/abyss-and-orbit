@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowUpRight, Menu, X } from 'lucide-react';
-import { Link, usePath } from '../lib/router';
 import { useStats } from '../lib/stats';
 import { ENGINEER_PROFILE } from '../data/portfolio';
 
@@ -11,12 +10,10 @@ const LINKS: [string, string][] = [
   ['/#terminal', 'Terminal'],
 ];
 
-export const SiteNav: React.FC = () => {
-  const path = usePath();
+export const SiteNav: React.FC<{ path: string }> = ({ path }) => {
   const [open, setOpen] = useState(false);
 
-  // Close the mobile menu on navigation, Escape, or when growing past the phone breakpoint.
-  useEffect(() => setOpen(false), [path]);
+  // Close the mobile menu on Escape or when growing past the phone breakpoint.
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
@@ -38,34 +35,34 @@ export const SiteNav: React.FC = () => {
         aria-label="Main"
         className="pointer-events-auto glass-pill rounded-full pl-1.5 pr-1.5 py-1.5 flex items-center gap-1 sm:gap-2 w-full sm:w-auto justify-between sm:justify-start"
       >
-        <Link
-          to="/"
+        <a
+          href="/"
           className="px-3.5 py-2 sm:py-1.5 rounded-full font-sculptural text-sm sm:text-xs font-extrabold tracking-tight text-shimmer"
           aria-label="Home"
         >
           AP
-        </Link>
+        </a>
         <div className="hidden sm:block h-3.5 w-px bg-white/10" />
         {LINKS.map(([to, label]) => (
-          <Link
+          <a
             key={to}
-            to={to}
+            href={to}
             aria-current={isActive(to) ? 'page' : undefined}
             className={`hidden sm:inline px-3 py-1.5 rounded-full text-xs font-medium transition-colors whitespace-nowrap ${
               isActive(to) ? 'text-white bg-white/10' : 'text-[#9AA8BC] hover:text-white hover:bg-white/[0.06]'
             }`}
           >
             {label}
-          </Link>
+          </a>
         ))}
         <div className="flex items-center gap-1.5">
-          <Link
-            to="/#contact"
+          <a
+            href="/#contact"
             className="btn-glow inline-flex items-center gap-1 sm:ml-1 px-4 py-2.5 sm:py-1.5 rounded-full bg-[#2DD4BF] text-[#02040A] text-xs font-semibold hover:bg-[#5EEAD4] whitespace-nowrap"
           >
             <span>Contact</span>
             <ArrowUpRight className="w-3.5 h-3.5" />
-          </Link>
+          </a>
           <button
             type="button"
             onClick={() => setOpen((v) => !v)}
@@ -91,9 +88,9 @@ export const SiteNav: React.FC = () => {
             className="sm:hidden pointer-events-auto mt-2 w-full glass-pill rounded-3xl p-2 animate-[fadein_0.2s_ease]"
           >
             {[['/', 'Home'] as [string, string], ...LINKS].map(([to, label]) => (
-              <Link
+              <a
                 key={to}
-                to={to}
+                href={to}
                 onClick={() => setOpen(false)}
                 aria-current={isActive(to) ? 'page' : undefined}
                 className={`flex items-center justify-between px-4 py-3.5 rounded-2xl text-base font-medium transition-colors ${
@@ -102,7 +99,7 @@ export const SiteNav: React.FC = () => {
               >
                 {label}
                 <ArrowUpRight className="w-4 h-4 text-[#64748B]" />
-              </Link>
+              </a>
             ))}
           </div>
         </>

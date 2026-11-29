@@ -4,13 +4,13 @@
     {
       "name": "api",
       "runtimeExecutable": "sh",
-      "runtimeArgs": ["-c", "node_modules/.bin/esbuild server/index.mjs --bundle --platform=node --format=esm --target=node22 --outfile=server/dist/server.mjs && node --no-warnings server/dist/server.mjs"],
+      "runtimeArgs": ["-c", "node_modules/.bin/esbuild server/index.mjs --bundle --platform=node --format=esm --target=node22 --outfile=server/dist/server.mjs --log-level=warning && node --no-warnings server/dist/server.mjs"],
       "port": 8787
     },
     {
       "name": "web",
-      "runtimeExecutable": "node_modules/.bin/vite",
-      "runtimeArgs": ["--port", "5173"],
+      "runtimeExecutable": "node_modules/.bin/astro",
+      "runtimeArgs": ["dev", "--port", "5173"],
       "port": 5173
     }
   ]

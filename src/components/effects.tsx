@@ -1,41 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react';
 
-/** Fades/slides children in when they enter the viewport. */
+/**
+ * Fades/slides children in as they scroll into view. Pure CSS (see `.reveal` in
+ * index.css), so it needs no JavaScript and never hides content from crawlers.
+ */
 export const Reveal: React.FC<{
   children: React.ReactNode;
   delay?: number;
   className?: string;
   as?: 'div' | 'section' | 'article' | 'li';
-}> = ({ children, delay = 0, className = '', as: Tag = 'div' }) => {
-  const ref = useRef<HTMLElement | null>(null);
-  const [visible, setVisible] = useState(false);
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const io = new IntersectionObserver(
-      ([entry]) => {
-        if (entry.isIntersecting) {
-          setVisible(true);
-          io.disconnect();
-        }
-      },
-      { threshold: 0.12, rootMargin: '0px 0px -40px 0px' }
-    );
-    io.observe(el);
-    return () => io.disconnect();
-  }, []);
-
-  return (
-    <Tag
-      ref={ref as React.Ref<never>}
-      className={`reveal ${visible ? 'is-visible' : ''} ${className}`}
-      style={{ '--delay': `${delay}ms` } as React.CSSProperties}
-    >
-      {children}
-    </Tag>
-  );
-};
+}> = ({ children, delay = 0, className = '', as: Tag = 'div' }) => (
+  <Tag className={`reveal ${className}`} style={{ '--delay': `${delay}ms` } as React.CSSProperties}>
+    {children}
+  </Tag>
+);
 
 /** Updates --mx / --my CSS vars so `.spotlight` gradients follow the cursor. */
 export function useSpotlight<T extends HTMLElement>() {
@@ -76,11 +54,27 @@ export const CountUp: React.FC<{ value: number | null; className?: string }> = (
 };
 
 /** Thin gradient bar at the very top showing scroll progress. */
-export const ScrollProgress: React.FC<{ progress: number }> = ({ progress }) => (
-  <div className="fixed top-0 inset-x-0 z-[55] h-[3px] pointer-events-none">
-    <div
-      className="h-full bg-gradient-to-r from-[#2DD4BF] via-[#38BDF8] to-[#A78BFA] shadow-[0_0_14px_rgba(45,212,191,0.8)]"
-      style={{ width: `${progress * 100}%` }}
-    />
-  </div>
-);
+export const ScrollProgress: React.FC = () => {
+  const [progress, setProgress] = useState(0);
+  useEffect(() => {
+    const onScroll = () => {
+      const max = document.documentElement.scrollHeight - window.innerHeight;
+      setProgress(max > 0 ? Math.min(1, Math.max(0, window.scrollY / max)) : 0);
+    };
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', onScroll);
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('resize', onScroll);
+    };
+  }, []);
+  return (
+    <div className="fixed top-0 inset-x-0 z-[55] h-[3px] pointer-events-none">
+      <div
+        className="h-full bg-gradient-to-r from-[#2DD4BF] via-[#38BDF8] to-[#A78BFA] shadow-[0_0_14px_rgba(45,212,191,0.8)]"
+        style={{ width: `${progress * 100}%` }}
+      />
+    </div>
+  );
+};

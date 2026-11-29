@@ -1,4 +1,4 @@
-import type { Post, PostSummary } from './posts-shared';
+import type { Post } from './posts-shared';
 
 // Thin client for the portfolio backend (server/index.mjs). Every call degrades
 // gracefully: if the API is offline, the site still renders with static content.
@@ -47,6 +47,12 @@ export interface AdminMessage {
   message: string;
   created_at: string;
 }
+export interface BuildState {
+  state: 'idle' | 'queued' | 'building' | 'failed';
+  lastBuiltAt: string | null;
+  durationMs: number | null;
+  error: string | null;
+}
 export type PostInput = Pick<Post, 'title' | 'excerpt' | 'domain' | 'tags' | 'date' | 'body' | 'status'> & { id?: string };
 
 const authed = (token: string, init: RequestInit = {}): RequestInit => ({
@@ -63,12 +69,12 @@ export const admin = {
   update: (t: string, id: string, body: PostInput) =>
     request<{ post: Post }>(`/admin/posts/${id}`, authed(t, { method: 'PUT', body: JSON.stringify(body) })),
   remove: (t: string, id: string) => request<{ ok: true }>(`/admin/posts/${id}`, authed(t, { method: 'DELETE' })),
+  build: (t: string) => request<BuildState>('/admin/build', authed(t)),
+  rebuild: (t: string) => request<BuildState>('/admin/build', authed(t, { method: 'POST' })),
   messages: (t: string) => request<{ total: number; messages: AdminMessage[] }>('/admin/messages?limit=200', authed(t)),
 };
 
 export const api = {
-  posts: () => request<{ posts: PostSummary[] }>('/posts'),
-  post: (id: string) => request<{ post: Post }>(`/posts/${encodeURIComponent(id)}`),
   stats: () => request<SiteStats>('/stats'),
   visit: () => post<{ visits: number }>('/visit'),
   viewPost: (id: string) => post<{ id: string; views: number }>(`/posts/${id}/view`),

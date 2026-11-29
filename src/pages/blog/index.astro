@@ -1,0 +1,26 @@
+---
+import Base from '../../layouts/Base.astro';
+import { BlogIndex } from '../../components/BlogIndex';
+import { getPosts, toSummary } from '../../lib/content';
+
+const posts = getPosts().map(toSummary);
+---
+
+<Base
+  title="Blog · Anandhu Prakash"
+  description="Long-form notes on embedded firmware, power electronics, subsea engineering and attitude control: what worked, what failed, and the numbers behind both."
+  jsonLd={{
+    '@context': 'https://schema.org',
+    '@type': 'Blog',
+    name: 'Anandhu Prakash · Blog',
+    url: new URL('/blog', Astro.site).href,
+    blogPost: posts.map((p) => ({
+      '@type': 'BlogPosting',
+      headline: p.title,
+      datePublished: p.date,
+      url: new URL(`/blog/${p.id}`, Astro.site).href,
+    })),
+  }}
+>
+  <BlogIndex client:load posts={posts} />
+</Base>

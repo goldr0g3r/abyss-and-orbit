@@ -1,0 +1,120 @@
+---
+import Base from '../../layouts/Base.astro';
+import { Markdown } from '../../components/Markdown';
+import { PostViews } from '../../components/PostViews';
+import { getPosts } from '../../lib/content';
+import type { Post } from '../../lib/posts-shared';
+
+export function getStaticPaths() {
+  const posts = getPosts();
+  return posts.map((post, i) => ({
+    params: { id: post.id },
+    // Newest first: "previous" is the older post, "next" the newer one.
+    props: { post, prev: posts[i + 1] ?? null, next: posts[i - 1] ?? null },
+  }));
+}
+
+interface Props {
+  post: Post;
+  prev: Post | null;
+  next: Post | null;
+}
+const { post, prev, next } = Astro.props;
+const url = new URL(`/blog/${post.id}`, Astro.site).href;
+const modified = post.updatedAt ? new Date(post.updatedAt.replace(' ', 'T') + 'Z').toISOString() : undefined;
+const firstImage = post.body.match(/!\[[^\]]*\]\(((?:https?:\/\/|\/)[^)\s]+)/)?.[1];
+---
+
+<Base
+  title={`${post.title} · Anandhu Prakash`}
+  description={post.excerpt}
+  type="article"
+  image={firstImage}
+  publishedTime={post.date}
+  modifiedTime={modified}
+  tags={post.tags}
+  jsonLd={{
+    '@context': 'https://schema.org',
+    '@type': 'BlogPosting',
+    headline: post.title,
+    description: post.excerpt,
+    datePublished: post.date,
+    ...(modified ? { dateModified: modified } : {}),
+    author: { '@type': 'Person', name: 'Anandhu Prakash', url: new URL('/', Astro.site).href },
+    mainEntityOfPage: url,
+    keywords: post.tags.join(', '),
+    articleSection: post.domain,
+  }}
+>
+  <main class="relative">
+    <div
+      aria-hidden="true"
+      class="pointer-events-none absolute top-0 left-1/2 -translate-x-1/2 w-[min(760px,100%)] h-[360px] rounded-full bg-[#0E7490]/15 blur-[110px]"
+    >
+    </div>
+    <article class="relative max-w-3xl mx-auto px-4 sm:px-8 pt-28 sm:pt-32 pb-16">
+      <a href="/blog" class="inline-flex items-center gap-2 py-3 font-whisper text-xs text-[#8492A6] hover:text-[#2DD4BF] transition-colors">
+        ← All posts
+      </a>
+
+      <header class="mt-8 space-y-5 pb-10 border-b border-white/[0.06]">
+        <div class="flex flex-wrap items-center gap-3 font-whisper text-xs text-[#64748B]">
+          <span class="px-3 py-1 rounded-full bg-[#38BDF8]/10 text-[#38BDF8] border border-[#38BDF8]/20">{post.domain}</span>
+          <span>{post.logCode}</span>
+          <span>·</span>
+          <time datetime={post.date}>{post.date}</time>
+          <span>·</span>
+          <span>{post.readTime}</span>
+          <PostViews client:idle id={post.id} />
+        </div>
+        <h1 class="font-sculptural text-[1.75rem] sm:text-[2.6rem] font-extrabold leading-[1.12] tracking-tight text-white">
+          {post.title}
+        </h1>
+        <p class="text-lg text-[#8492A6] leading-relaxed">{post.excerpt}</p>
+      </header>
+
+      <div class="pt-10">
+        <Markdown source={post.body} />
+      </div>
+
+      <footer class="mt-14 pt-8 border-t border-white/[0.06] space-y-10">
+        <ul class="flex flex-wrap gap-2" aria-label="Tags">
+          {
+            post.tags.map((tag) => (
+              <li class="px-3 py-1 rounded-full font-whisper text-[11px] bg-white/[0.03] border border-white/[0.07] text-[#8492A6]">
+                #{tag}
+              </li>
+            ))
+          }
+        </ul>
+
+        <nav aria-label="More posts" class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          {
+            prev ? (
+              <a
+                href={`/blog/${prev.id}`}
+                class="group p-5 rounded-2xl border border-white/[0.06] bg-[#070B14] hover:border-[#2DD4BF]/40 transition-colors"
+              >
+                <div class="font-whisper text-[10px] tracking-widest text-[#64748B]">← PREVIOUS</div>
+                <div class="mt-2 text-sm font-semibold text-white group-hover:text-[#2DD4BF] transition-colors">{prev.title}</div>
+              </a>
+            ) : (
+              <span class="hidden sm:block" />
+            )
+          }
+          {
+            next && (
+              <a
+                href={`/blog/${next.id}`}
+                class="group p-5 rounded-2xl border border-white/[0.06] bg-[#070B14] hover:border-[#2DD4BF]/40 transition-colors sm:text-right"
+              >
+                <div class="font-whisper text-[10px] tracking-widest text-[#64748B]">NEXT →</div>
+                <div class="mt-2 text-sm font-semibold text-white group-hover:text-[#2DD4BF] transition-colors">{next.title}</div>
+              </a>
+            )
+          }
+        </nav>
+      </footer>
+    </article>
+  </main>
+</Base>

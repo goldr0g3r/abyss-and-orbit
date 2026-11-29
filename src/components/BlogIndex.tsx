@@ -1,16 +1,13 @@
 import React, { useState } from 'react';
 import { Rss } from 'lucide-react';
 import { DomainCategory } from '../data/portfolio';
-import { usePostList } from '../lib/posts';
-import { PostCard } from '../components/PostCard';
-import { Reveal } from '../components/effects';
-import { useDocumentTitle } from '../lib/router';
+import type { PostSummary } from '../lib/posts-shared';
+import { PostCard } from './PostCard';
+import { Reveal } from './effects';
 
-export const BlogIndex: React.FC = () => {
-  useDocumentTitle('Blog · Anandhu Prakash');
+export const BlogIndex: React.FC<{ posts: PostSummary[] }> = ({ posts: all }) => {
   const [filter, setFilter] = useState<DomainCategory>('ALL');
-  const all = usePostList();
-  const posts = all ? (filter === 'ALL' ? all : all.filter((p) => p.domain === filter)) : [];
+  const posts = filter === 'ALL' ? all : all.filter((p) => p.domain === filter);
 
   return (
     <main className="relative max-w-5xl mx-auto px-4 sm:px-8 pt-28 sm:pt-36 pb-20">
@@ -67,9 +64,7 @@ export const BlogIndex: React.FC = () => {
             <PostCard post={post} />
           </Reveal>
         ))}
-        {!all &&
-          [0, 1, 2].map((i) => <div key={i} className="h-36 rounded-3xl border border-white/[0.05] bg-white/[0.02] animate-pulse" />)}
-        {all && posts.length === 0 && <p className="text-sm text-[#64748B] py-10 text-center">No posts in this category yet.</p>}
+        {posts.length === 0 && <p className="text-sm text-[#64748B] py-10 text-center">No posts in this category yet.</p>}
       </div>
     </main>
   );

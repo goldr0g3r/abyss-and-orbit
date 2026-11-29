@@ -1,29 +1,33 @@
 {
-  "name": "anandhu-robotics-portfolio",
+  "name": "abyss-and-orbit",
   "private": true,
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "tsc -b && vite build && npm run build:server",
+    "dev": "astro dev",
+    "check": "tsc --noEmit",
+    "build": "tsc --noEmit && astro build && npm run build:server",
+    "build:site": "astro build",
     "build:server": "esbuild server/index.mjs --bundle --platform=node --format=esm --target=node22 --outfile=server/dist/server.mjs",
     "server": "npm run build:server && node --no-warnings server/dist/server.mjs",
     "start": "node --no-warnings server/dist/server.mjs",
-    "preview": "vite preview"
+    "preview": "npm run build && npm start"
   },
   "dependencies": {
+    "@astrojs/react": "^4.4.2",
+    "astro": "^5.18.2",
     "lucide-react": "^0.468.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.0.0",
+    "@types/node": "^22.20.7",
     "@types/react": "^18.3.1",
     "@types/react-dom": "^18.3.1",
-    "@vitejs/plugin-react": "^4.3.4",
+    "esbuild": "^0.28.2",
     "tailwindcss": "^4.0.0",
-    "typescript": "^5.6.2",
-    "vite": "^6.0.3"
+    "typescript": "^5.6.2"
   },
   "engines": {
     "node": ">=22.13"

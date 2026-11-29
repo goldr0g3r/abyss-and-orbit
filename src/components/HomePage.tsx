@@ -22,22 +22,15 @@ import {
   HERO_TELEMETRY_STRIP,
   DomainCategory,
   ProjectItem,
-} from './data/portfolio';
-import { AbyssalField } from './components/AbyssalField';
-import { ProjectDrawer } from './components/ProjectDrawer';
-import { LiveTerminal } from './components/LiveTerminal';
-import { PostCard } from './components/PostCard';
-import { Reveal, useSpotlight, CountUp, ScrollProgress } from './components/effects';
-import { SiteNav, SiteFooter } from './components/SiteNav';
-import { BlogIndex } from './pages/BlogIndex';
-import { AdminPage } from './pages/Admin';
-import { usePostList } from './lib/posts';
-import { BlogPost } from './pages/BlogPost';
-import { StatsProvider } from './lib/stats';
-import { usePath } from './lib/router';
-import { api, ApiError } from './lib/api';
-import { useStats } from './lib/stats';
-import { Link, useInitialHashScroll, useDocumentTitle } from './lib/router';
+} from '../data/portfolio';
+import { AbyssalField } from './AbyssalField';
+import { ProjectDrawer } from './ProjectDrawer';
+import { LiveTerminal } from './LiveTerminal';
+import { PostCard } from './PostCard';
+import { Reveal, useSpotlight, CountUp } from './effects';
+import { api, ApiError } from '../lib/api';
+import { useStats } from '../lib/stats';
+import type { PostSummary } from '../lib/posts-shared';
 
 export const DEFAULT_TITLE = 'Anandhu Prakash · Embedded, Marine & Space Robotics';
 
@@ -197,7 +190,7 @@ function ProjectCard({
 type FormState = { name: string; email: string; message: string; company: string };
 const EMPTY_FORM: FormState = { name: '', email: '', message: '', company: '' };
 
-export function HomePage() {
+export function HomePage({ posts, postCount }: { posts: PostSummary[]; postCount: number }) {
   const [filter, setFilter] = useState<DomainCategory>('ALL');
   const [craftTab, setCraftTab] = useState(0);
   const [selectedProject, setSelectedProject] = useState<ProjectItem | null>(null);
@@ -205,9 +198,6 @@ export function HomePage() {
   const [copied, setCopied] = useState(false);
 
   const { stats, online, sendKudos, bumpMessages } = useStats();
-  const posts = usePostList();
-  useInitialHashScroll();
-  useDocumentTitle(DEFAULT_TITLE);
 
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
   const [formStatus, setFormStatus] = useState<'idle' | 'sending' | 'sent' | 'error'>('idle');
@@ -473,20 +463,20 @@ export function HomePage() {
         </div>
 
         <div className="space-y-4">
-          {(posts ?? []).slice(0, 3).map((post, i) => (
+          {posts.map((post, i) => (
             <Reveal key={post.id} delay={i * 80}>
               <PostCard post={post} />
             </Reveal>
           ))}
         </div>
         <Reveal className="mt-8 flex justify-center">
-          <Link
-            to="/blog"
+          <a
+            href="/blog"
             className="inline-flex items-center gap-2 px-6 py-3 rounded-full border border-white/12 bg-white/[0.03] text-sm font-medium text-white hover:border-[#2DD4BF]/60 hover:text-[#2DD4BF] transition-colors"
           >
-            {posts ? `View all ${posts.length} posts` : 'View all posts'}
+            View all {postCount} posts
             <ArrowUpRight className="w-4 h-4" />
-          </Link>
+          </a>
         </Reveal>
       </section>
 
@@ -734,53 +724,5 @@ export function HomePage() {
 
       <ProjectDrawer project={selectedProject} onClose={() => setSelectedProject(null)} />
     </div>
-  );
-}
-
-function useScrollProgress() {
-  const [p, setP] = useState(0);
-  useEffect(() => {
-    const onScroll = () => {
-      const max = document.documentElement.scrollHeight - window.innerHeight;
-      setP(max > 0 ? Math.min(1, Math.max(0, window.scrollY / max)) : 0);
-    };
-    onScroll();
-    window.addEventListener('scroll', onScroll, { passive: true });
-    window.addEventListener('resize', onScroll);
-    return () => {
-      window.removeEventListener('scroll', onScroll);
-      window.removeEventListener('resize', onScroll);
-    };
-  }, []);
-  return p;
-}
-
-function Routes() {
-  const path = usePath().replace(/\/+$/, '') || '/';
-  const progress = useScrollProgress();
-  const postMatch = path.match(/^\/blog\/([^/]+)$/);
-
-  let page: React.ReactNode;
-  if (path === '/') page = <HomePage />;
-  else if (path === '/blog') page = <BlogIndex />;
-  else if (path === '/admin' || path.startsWith('/admin/')) page = <AdminPage path={path} />;
-  else if (postMatch) page = <BlogPost key={postMatch[1]} id={decodeURIComponent(postMatch[1])} />;
-  else page = <BlogPost id="" />; // renders the not-found state
-
-  return (
-    <div className="grain min-h-screen relative overflow-x-clip">
-      <ScrollProgress progress={progress} />
-      <SiteNav />
-      {page}
-      <SiteFooter />
-    </div>
-  );
-}
-
-export default function App() {
-  return (
-    <StatsProvider>
-      <Routes />
-    </StatsProvider>
   );
 }
